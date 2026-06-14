@@ -1,0 +1,25 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Python environments, caches, and local document tooling
+.venv/
+.doc_tools/
+__pycache__/
+*.py[cod]
+
+# Runtime logs
+*.log
+
+# Generated document rendering previews
+doc_render/
+
+# Node dependencies and common editor files
+node_modules/
+.vscode/
+.idea/
+
+# OS metadata
+Thumbs.db
+.DS_Store
