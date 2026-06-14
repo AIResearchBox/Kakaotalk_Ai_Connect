@@ -4058,7 +4058,11 @@ var koreanCoinMap = {
 
 
 
-var LOCAL_AI_URL = "http://192.168.0.8:3000/ask?format=text&question=";
+var LOCAL_AI_SERVER = "http://192.168.0.8:3000";
+
+var LOCAL_AI_URL = LOCAL_AI_SERVER + "/ask?format=text&question=";
+
+var LOCAL_AI_SCRIPT_VERSION = "local-only-20260614-v2";
 
 
 function askLocalAi(question) {
@@ -4073,7 +4077,23 @@ function askLocalAi(question) {
 
   } catch (firstError) {
 
-    answer = String(Utils.getWebText(url));
+    try {
+
+      Utils.getWebText(LOCAL_AI_SERVER + "/ping");
+
+      throw "[" + LOCAL_AI_SCRIPT_VERSION + "] 로컬 AI 처리 시간이 길어졌습니다. 잠시 후 다시 질문해 주세요.";
+
+    } catch (healthError) {
+
+      if (String(healthError).indexOf("로컬 AI 처리 시간이") !== -1) {
+
+        throw healthError;
+
+      }
+
+      throw "[" + LOCAL_AI_SCRIPT_VERSION + "] PC 서버에 연결할 수 없습니다. 주소: 192.168.0.8:3000";
+
+    }
 
   }
 
@@ -4123,7 +4143,33 @@ function response(room, msg, sender, isGroupChat, replier, imageDB, packageName)
 
   if (m === "ai") {
 
-    replier.reply("사용법: ai 질문내용\n예: ai 비트코인이 무엇인지 알려줘");
+    replier.reply("사용법: ai 질문내용\n예: ai 비트코인이 무엇인지 알려줘\n진단: ai 버전 / ai 연결확인");
+
+    return;
+
+  }
+
+  if (m === "ai 버전") {
+
+    replier.reply("태블릿 AI 스크립트: " + LOCAL_AI_SCRIPT_VERSION);
+
+    return;
+
+  }
+
+  if (m === "ai 연결확인") {
+
+    try {
+
+      var pingResult = String(Utils.getWebText(LOCAL_AI_SERVER + "/ping")).trim();
+
+      replier.reply("[" + LOCAL_AI_SCRIPT_VERSION + "] PC 서버 연결 성공\n" + pingResult);
+
+    } catch (pingError) {
+
+      replier.reply("[" + LOCAL_AI_SCRIPT_VERSION + "] PC 서버 연결 실패\n" + String(pingError));
+
+    }
 
     return;
 
@@ -4149,7 +4195,7 @@ function response(room, msg, sender, isGroupChat, replier, imageDB, packageName)
 
     } catch (e) {
 
-      replier.reply("AI 서버에 연결할 수 없습니다. PC 서버와 Wi-Fi 연결을 확인해 주세요.");
+      replier.reply(String(e).replace(/^Error:\s*/, ""));
 
     }
 

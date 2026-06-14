@@ -3,6 +3,10 @@
 같은 네트워크에 있는 태블릿의 GET 요청을 받아 로컬 AI 모델에 전달하고,
 모델의 답변을 HTTP 응답으로 반환하는 Node.js 서버입니다.
 
+모든 질문은 인터넷 검색이나 외부 에이전트 없이 PC의 로컬 LLM으로만 처리됩니다.
+따라서 최신 뉴스, 실시간 가격, 현직자 정보는 검증할 수 없으며 모델이 이 제한을
+답변에 표시하도록 설정되어 있습니다.
+
 ## 1. 로컬 AI 설정
 
 `.env.example`을 `.env`로 복사한 후 사용하는 프로그램에 맞게 수정합니다.
@@ -73,6 +77,7 @@ http://192.168.0.8:3000/ask?question=안녕하세요&format=text
 
 ```text
 http://192.168.0.8:3000/health
+http://192.168.0.8:3000/ping
 ```
 
 ## 태블릿 명령어
@@ -87,6 +92,13 @@ ai 질문내용
 
 ```text
 ai 비트코인이 무엇인지 쉽게 설명해 줘
+```
+
+태블릿 스크립트 적용 및 서버 연결 확인:
+
+```text
+ai 버전
+ai 연결확인
 ```
 
 태블릿에서 실행되는 핵심 GET 요청 코드는 다음과 같습니다.
@@ -110,3 +122,22 @@ New-NetFirewallRule -DisplayName "Tablet Local AI Server" -Direction Inbound -Pr
 ```
 
 공용 네트워크에는 서버를 노출하지 않는 것을 권장합니다.
+
+## 질문 이력 DB
+
+모든 유효한 AI 질문과 처리 결과는 로컬 SQLite DB
+`data/questions.db`에 저장됩니다.
+
+최근 질문 조회:
+
+```powershell
+node query-questions.js --limit 50
+```
+
+PC 브라우저 조회:
+
+```text
+http://127.0.0.1:3000/admin/questions
+```
+
+검색 조건과 저장 항목은 `QUESTION_HISTORY.md`를 참고합니다.

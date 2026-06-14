@@ -3,6 +3,11 @@
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
+const {
+  getDatabasePath,
+  listQuestions,
+  recordQuestion,
+} = require("./question_history");
 
 loadEnvFile(path.join(__dirname, ".env"));
 
@@ -17,7 +22,7 @@ const config = {
   apiKey: process.env.AI_API_KEY || "",
   systemPrompt:
     process.env.SYSTEM_PROMPT ||
-    "You are a helpful assistant. Answer clearly and concisely.",
+    "You are a helpful offline assistant. You have no internet or real-time data access. Answer clearly and concisely.",
   timeoutMs: toPositiveInteger(process.env.AI_TIMEOUT_MS, 120000),
   maxOutputTokens: toPositiveInteger(process.env.AI_MAX_OUTPUT_TOKENS, 512),
   maxAnswerLength: toPositiveInteger(process.env.MAX_ANSWER_LENGTH, 300),
@@ -26,11 +31,6 @@ const config = {
     process.env.MAX_QUESTION_LENGTH,
     4000,
   ),
-  agentEnabled: toBoolean(process.env.AGENT_ENABLED, true),
-  agentUrl: stripTrailingSlash(
-    process.env.AGENT_URL || "http://127.0.0.1:3101",
-  ),
-  agentTimeoutMs: toPositiveInteger(process.env.AGENT_TIMEOUT_MS, 180000),
 };
 
 function loadEnvFile(filePath) {
@@ -68,13 +68,6 @@ function loadEnvFile(filePath) {
 function toPositiveInteger(value, fallback) {
   const parsed = Number.parseInt(value, 10);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function toBoolean(value, fallback) {
-  if (value === undefined) {
-    return fallback;
-  }
-  return !["0", "false", "no", "off"].includes(String(value).toLowerCase());
 }
 
 function stripTrailingSlash(value) {
@@ -165,6 +158,24 @@ function getQuestion(searchParams) {
   ).trim();
 }
 
+function getClientIp(request) {
+  return String(request.socket.remoteAddress || "").replace(/^::ffff:/, "");
+}
+
+function isLoopbackRequest(request) {
+  const address = getClientIp(request);
+  return address === "127.0.0.1" || address === "::1";
+}
+
+function safeRecordQuestion(entry) {
+  try {
+    return recordQuestion(entry);
+  } catch (error) {
+    console.error(`[history error] ${error.message}`);
+    return null;
+  }
+}
+
 async function queryOpenAi(question) {
   const headers = { "Content-Type": "application/json" };
   if (config.apiKey) {
@@ -237,48 +248,6 @@ async function fetchJson(url, options, errorLabel = "Local model API") {
   }
 }
 
-function shouldUseWebAgent(question, searchParams) {
-  const agentMode = searchParams?.get("agent");
-  if (agentMode && ["0", "false", "off"].includes(agentMode.toLowerCase())) {
-    return false;
-  }
-  if (agentMode && ["1", "true", "web"].includes(agentMode.toLowerCase())) {
-    return true;
-  }
-  if (/^(?:웹\s*검색|인터넷\s*검색|최신\s*검색|검색)\s*[:：]\s*/i.test(question)) {
-    return true;
-  }
-  return /최신|최근|오늘|현재|실시간|뉴스|속보|인터넷\s*검색|가격|시세|환율|날씨|예보|경기\s*(?:결과|일정)|스코어|출시일|업데이트|최신\s*버전|대통령|총리|대표이사|CEO|비교|분석|전망|동향|트렌드|장단점|영향|리스크|근거\s*(?:조사|분석)|latest|today|current|news|price|weather|score|schedule|compare|analysis|outlook|trend|pros\s*and\s*cons/i.test(
-    question,
-  );
-}
-
-function normalizeAgentQuestion(question) {
-  return question
-    .replace(
-      /^(?:웹\s*검색|인터넷\s*검색|최신\s*검색|검색)\s*[:：]\s*/i,
-      "",
-    )
-    .trim();
-}
-
-async function queryWebAgent(question) {
-  const data = await fetchJson(
-    `${config.agentUrl}/research`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: normalizeAgentQuestion(question) }),
-      signal: AbortSignal.timeout(config.agentTimeoutMs),
-    },
-    "Open Interpreter agent",
-  );
-  if (typeof data?.answer !== "string" || !data.answer.trim()) {
-    throw new Error("The research agent returned an invalid response.");
-  }
-  return data;
-}
-
 async function queryLocalModel(question) {
   if (config.provider === "openai") {
     return queryOpenAi(question);
@@ -316,8 +285,38 @@ function createServer() {
         status: "ok",
         provider: config.provider,
         model: config.model,
-        webAgent: config.agentEnabled ? "Open Interpreter" : "disabled",
+        mode: "local-llm-only",
+        historyDatabase: getDatabasePath(),
       });
+      return;
+    }
+
+    if (requestUrl.pathname === "/ping") {
+      sendText(response, 200, `OK|${config.model}|local-llm-only`);
+      return;
+    }
+
+    if (requestUrl.pathname === "/admin/questions") {
+      if (!isLoopbackRequest(request)) {
+        sendJson(response, 403, {
+          error: "Question history can only be viewed from this PC.",
+        });
+        return;
+      }
+      const webParameter = requestUrl.searchParams.get("web");
+      const result = listQuestions({
+        limit: requestUrl.searchParams.get("limit"),
+        offset: requestUrl.searchParams.get("offset"),
+        search: requestUrl.searchParams.get("search"),
+        status: requestUrl.searchParams.get("status"),
+        webSearch:
+          webParameter === "1"
+            ? true
+            : webParameter === "0"
+              ? false
+              : undefined,
+      });
+      sendJson(response, 200, result);
       return;
     }
 
@@ -336,6 +335,16 @@ function createServer() {
       return;
     }
     if (question.length > config.maxQuestionLength) {
+      safeRecordQuestion({
+        question,
+        clientIp: getClientIp(request),
+        status: "error",
+        httpStatus: 400,
+        webSearch: false,
+        model: config.model,
+        elapsedMs: 0,
+        errorMessage: "Question exceeds the maximum length.",
+      });
       sendJson(response, 400, {
         error: `The question must be ${config.maxQuestionLength} characters or fewer.`,
       });
@@ -344,58 +353,58 @@ function createServer() {
 
     const startedAt = Date.now();
     try {
-      const useAgent =
-        config.agentEnabled &&
-        shouldUseWebAgent(question, requestUrl.searchParams);
-      const research = useAgent ? await queryWebAgent(question) : null;
       const answer = limitAnswerLength(
-        toPlainText(
-          research ? research.answer : await queryLocalModel(question),
-        ),
+        toPlainText(await queryLocalModel(question)),
       );
-      const modelLabel = research
-        ? `${config.model} + Open Interpreter 웹검색`
-        : config.model;
-      const sources = Array.isArray(research?.sources)
-        ? research.sources.slice(0, 5)
-        : [];
+      const elapsedMs = Date.now() - startedAt;
+      safeRecordQuestion({
+        question,
+        answer,
+        clientIp: getClientIp(request),
+        status: "success",
+        httpStatus: 200,
+        webSearch: false,
+        model: config.model,
+        elapsedMs,
+      });
       if (requestUrl.searchParams.get("format") === "text") {
-        const sourceLine = sources.length
-          ? `\n[출처: ${sources.join(", ")}]`
-          : "";
-        sendText(response, 200, `[AI 모델: ${modelLabel}]\n${answer}${sourceLine}`);
+        sendText(response, 200, `[AI 모델: ${config.model}]\n${answer}`);
         return;
       }
       sendJson(response, 200, {
         answer,
         model: config.model,
-        agent: research ? "Open Interpreter" : null,
-        webSearch: Boolean(research),
-        sources,
-        elapsedMs: Date.now() - startedAt,
+        agent: null,
+        webSearch: false,
+        sources: [],
+        elapsedMs,
       });
     } catch (error) {
       console.error(`[AI error] ${error.message}`);
       const isTimeout =
         error.name === "TimeoutError" || error.name === "AbortError";
-      const isAgentError =
-        error.message.startsWith("Open Interpreter agent") ||
-        error.message.includes("research agent");
+      const httpStatus = isTimeout ? 504 : 502;
+      safeRecordQuestion({
+        question,
+        clientIp: getClientIp(request),
+        status: "error",
+        httpStatus,
+        webSearch: false,
+        model: config.model,
+        elapsedMs: Date.now() - startedAt,
+        errorMessage: error.message,
+      });
       if (requestUrl.searchParams.get("format") === "text") {
         sendText(
           response,
-          isTimeout ? 504 : 502,
+          httpStatus,
           isTimeout
-            ? isAgentError
-              ? "인터넷 검색 시간이 초과되었습니다."
-              : "로컬 AI 모델의 응답 시간이 초과되었습니다."
-            : isAgentError
-              ? "인터넷 검색 에이전트에서 답변을 가져오지 못했습니다."
-              : "로컬 AI 모델에서 답변을 가져오지 못했습니다.",
+            ? "로컬 AI 모델의 응답 시간이 초과되었습니다."
+            : "로컬 AI 모델에서 답변을 가져오지 못했습니다.",
         );
         return;
       }
-      sendJson(response, isTimeout ? 504 : 502, {
+      sendJson(response, httpStatus, {
         error: isTimeout
           ? "The local model response timed out."
           : "Failed to get a response from the local model.",
@@ -417,6 +426,5 @@ module.exports = {
   config,
   createServer,
   queryLocalModel,
-  shouldUseWebAgent,
   toPlainText,
 };

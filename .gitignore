@@ -12,6 +12,9 @@ __pycache__/
 # Runtime logs
 *.log
 
+# Local SQLite question history
+data/
+
 # Generated document rendering previews
 doc_render/
 
